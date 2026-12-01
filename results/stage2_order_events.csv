@@ -1,0 +1,7 @@
+order_id,status,time_s
+O-1001,created,0.0
+O-1001,reserved,0.0
+O-1001,picking,0.0
+O-1001,packed,8.427000000000769
+O-1001,shipped,9.897999999999954
+O-1001,complete,9.897999999999954

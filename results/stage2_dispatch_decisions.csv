@@ -1,0 +1,2 @@
+order_id,sku,quantity,carrier_id,predicted_demand_units,predicted_eta_s,priority_score,decision,model_source,solver
+O-1001,SKU-A,2,C02,3.9870208908151983,1.505269903665301,1.5914536333917721,assigned,synthetic_demo,highs

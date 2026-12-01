@@ -1,0 +1,4 @@
+carrier_id,training_source,episodes,mean_training_return,clear_move_q,clear_wait_q,priority_move_q,yield_move_q,yield_wait_q,clear_action,priority_action,yield_action
+C01,synthetic_multi_agent_traffic,2500,8.33712,9.060994460522819,7.67151605307145,9.261626215242227,4.499700474781845,8.347806148871047,move,move,wait
+C02,synthetic_multi_agent_traffic,2500,8.39676,8.769244700762522,7.8033224568803865,9.338535635359445,4.495739035572055,8.257632853655686,move,move,wait
+C03,synthetic_multi_agent_traffic,2500,8.469280000000001,8.913612533181832,7.851189221768581,9.297951930573154,4.4414224935687185,8.25304973041491,move,move,wait

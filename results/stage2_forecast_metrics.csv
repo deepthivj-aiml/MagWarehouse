@@ -1,0 +1,2 @@
+model_source,model_family,training_rows,validation_rows,demand_validation_mae_units,eta_validation_mae_s,seed
+synthetic_demo,numpy_ordinary_least_squares,204,52,0.2371099333639014,0.14459406309596676,42

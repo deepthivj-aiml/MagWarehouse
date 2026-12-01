@@ -1,0 +1,6 @@
+forecast_type,model_source,forecast_horizon,sku,zone,order_id,carrier_id,on_hand_units,available_units,predicted_demand_units,predicted_eta_s,priority_score,route_feasible,assigned,solver
+demand,synthetic_demo,next_shift,SKU-A,picking,,,8,6,3.9870208908151983,,,,,
+demand,synthetic_demo,next_shift,SKU-B,receiving,,,5,2,4.7445571847017405,,,,,
+carrier_eta,synthetic_demo,to_pickup,SKU-A,picking,O-1001,C01,8,6,3.9870208908151983,3.560570361969103,0.8742373375188394,False,False,highs
+carrier_eta,synthetic_demo,to_pickup,SKU-A,picking,O-1001,C03,8,6,3.9870208908151983,4.245670514737037,0.7600593441037091,False,False,highs
+carrier_eta,synthetic_demo,to_pickup,SKU-A,picking,O-1001,C02,8,6,3.9870208908151983,1.505269903665301,1.5914536333917721,True,True,highs

@@ -1,0 +1,6 @@
+time_s,event,reference,sku,source_zone,target_zone,quantity,source_on_hand_after,target_on_hand_after
+0.0,reserved,R-1001,SKU-B,receiving,,3,5,0
+0.0,reserved,O-1001,SKU-A,picking,,2,8,0
+4.424999999999812,transferred,R-1001,SKU-B,receiving,storage,3,2,3
+8.427000000000769,transferred,O-1001,SKU-A,picking,packing,2,6,2
+9.897999999999954,shipped,O-1001,SKU-A,packing,customer,2,0,0

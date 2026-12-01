@@ -1,0 +1,80 @@
+seed: 42
+
+layout:
+  shape: [4, 4]
+  tile_size_m: [0.24, 0.24, 0.0352]
+  restricted_tiles:
+    - [1, 1]
+    - [2, 1]
+  zones:
+    receiving: [[0, 0]]
+    storage: [[3, 0]]
+    picking: [[0, 3]]
+    packing: [[3, 3]]
+    shipping: [[3, 2]]
+
+carriers:
+  - id: C01
+    start_zone: receiving
+    target_zone: storage
+    inventory_transfer:
+      reference: R-1001
+      sku: SKU-B
+      quantity: 3
+      source_zone: receiving
+      target_zone: storage
+  - id: C02
+    start_zone: picking
+    target_zone: shipping
+    waypoints: [packing]
+  - id: C03
+    start_zone: shipping
+    target_zone: receiving
+
+inventory:
+  - sku: SKU-A
+    zone: picking
+    on_hand: 8
+  - sku: SKU-B
+    zone: receiving
+    on_hand: 5
+
+orders:
+  - id: O-1001
+    carrier_id: auto
+    sku: SKU-A
+    quantity: 2
+    source_zone: picking
+    packing_zone: packing
+    shipping_zone: shipping
+
+learning:
+  synthetic_training_rows: 256
+  rl_training_episodes: 2500
+  forecast_hour: 9
+  forecast_weekday: 1
+
+optimization:
+  dispatch_solver: highs
+
+simulation:
+  max_steps: 10000
+  max_speed_mps: 0.35
+  max_acceleration_mps2: 2.0
+  position_gain_per_s: 2.0
+  velocity_gain_per_s: 8.0
+  position_tolerance_m: 0.02
+  velocity_tolerance_mps: 0.02
+  initial_clearance_m: 0.002
+  sensor_noise_std: 0.0
+  mover_collision_radius_m: 0.11
+  mover_safety_margin_m: 0.005
+  wall_safety_margin_m: 0.0
+  table_height_m: 0.4
+  orientation_wxyz: [1.0, 0.0, 0.0, 0.0]
+  translational_stiffness: [1.0, 1.0, 100.0]
+  rotational_stiffness: [0.1, 0.1, 1.0]
+  render_width: 960
+  render_height: 720
+  animation_frame_stride_steps: 100
+  animation_frame_duration_ms: 100

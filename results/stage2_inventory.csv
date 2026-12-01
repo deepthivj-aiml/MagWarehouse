@@ -1,0 +1,9 @@
+stage,sku,zone,on_hand,reserved,available
+initial,SKU-A,picking,8,0,8
+initial,SKU-B,receiving,5,0,5
+reserved,SKU-A,picking,8,2,6
+reserved,SKU-B,receiving,5,3,2
+final,SKU-A,packing,0,0,0
+final,SKU-A,picking,6,0,6
+final,SKU-B,receiving,2,0,2
+final,SKU-B,storage,3,0,3

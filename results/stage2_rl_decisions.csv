@@ -1,0 +1,6 @@
+time_s,carrier_id,state,action,nearest_gap_m,safety_override
+0.0,C01,clear,move,0.72,False
+0.0,C02,clear,move,0.72,False
+0.0,C03,clear,move,0.758946638440411,False
+0.8780000000000007,C02,conflict_yield,wait,0.3999071181043069,False
+4.834999999999949,C02,clear,move,0.4000712618808316,False
