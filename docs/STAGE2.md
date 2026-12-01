@@ -2,18 +2,22 @@
 
 ## Physical simulation and concurrent routes
 
-The demo uses a 4×4 tile grid, five zones, and two restricted tiles from
+The demo uses a 6×6 tile grid, multi-slot packing and shipping zones, and two restricted tiles from
 [`config.yaml`](../config.yaml). C01, C02, and C03 begin moving at simulation time
 zero under separate waypoint followers. Every control cycle advances all mover
 controllers in one MuJoCo step.
 
-These are three concurrent fleet missions, not three order deliveries:
+The three carriers collaboratively pick three orders:
 
 | Carrier | Mission |
 |---|---|
-| C01 | Replenish three SKU-B units: receiving → storage. |
-| C02 | Carry O-1001 (two SKU-A units): picking → packing → shipping → complete. |
-| C03 | Reposition without an order: shipping → receiving. |
+| C01 | Pick SKU-B lines for all orders from receiving. |
+| C02 | Pick SKU-A lines for all orders from picking. |
+| C03 | Pick SKU-C lines for all orders from storage. |
+
+Each order contains one unit of each SKU. The fleet transfers all lines to packing,
+where each carrier holds a separate slot. HiGHS assigns a different lead carrier to
+each order; route-safe departure groups avoid head-on traffic during shipping.
 
 MagBotSim supplies the MuJoCo mover and tile model, `MoverImpedanceController`, and
 wall/mover collision checks. Project code adds layout, route planning, XY feedback,
@@ -23,8 +27,16 @@ of commercial hardware.
 [`traffic.py`](../magwarehouse/sim/traffic.py) builds clearance-aware grid routes with
 configured waypoints. It ranks carriers that need to vacate another carrier's target
 tile. [`motion.py`](../magwarehouse/sim/motion.py) independently tracks every route
-while synchronizing the physics step. It observes nearby movers and lets each carrier's
-learned policy move or yield.
+while synchronizing the physics step. It observes active nearby movers and lets each
+carrier's learned policy move or yield. Completed movers are excluded from RL yielding
+decisions but remain included in the physical safety filter.
+
+After all routes finish, `run_fleet` holds movers at their final route targets using
+the same bounded position/velocity feedback and predictive separation filter for the
+configured completion dwell. It does not leave the XY actuators at zero while a mover
+may still have residual velocity. The outer path controller is PD-like (position
+proportional correction plus velocity damping), not a full PID: there is no integral
+term.
 
 The required center clearance is
 `2 × mover_collision_radius + mover_safety_margin` (0.225 m here). Before stepping,
@@ -43,9 +55,9 @@ ordinary-least-squares models on reproducible synthetic records:
 - **ETA:** route distance and a synthetic congestion count predict travel seconds.
 
 The seeded demo makes 256 examples, uses 204 for training and 52 for held-out
-validation, and reports mean absolute error. In the checked-in run, demand MAE was
-0.237 units and ETA MAE was 0.145 seconds. These are measurements on generated
-synthetic data, not evidence of real-world forecast accuracy.
+validation, and reports mean absolute error. These are measurements on generated
+synthetic data, not evidence of real-world forecast accuracy. Simulation output is
+recorded but is not fed back to retrain these models during the run.
 
 ## 2. Forecast-aware optimization
 
@@ -54,10 +66,13 @@ order/carrier pairs with predicted demand and ETA, then solves a binary assignme
 model: every order gets exactly one eligible carrier and each carrier receives at most
 one order. The objective maximizes demand-adjusted forecast score.
 
-The default is SciPy's MILP interface using open-source **HiGHS**. An optional
+The default is SciPy's MILP interface using open-source **HiGHS**. The checked-in
+scenario assigns three distinct lead carriers to three collaborative multi-line
+orders. An optional
 **Gurobi** backend is supported through the `gurobi` project extra, but Gurobi is
 proprietary and requires a valid local license. No Gurobi package/license was available
-for this run; the verified assignment used HiGHS and assigned O-1001 to C02.
+for this run; the verified assignment used HiGHS. Consult the current
+`stage2_dispatch_decisions.csv` for this run's exact assignments.
 
 ## 3. Independent RL yielding policies
 
@@ -68,24 +83,30 @@ is `clear`, `conflict_priority`, or `conflict_yield`; the actions are `move` and
 penalizes moving into a conflict. The agents choose high-level yielding actions; the
 bounded XY controller still handles physical target tracking.
 
-The run trains each agent for 2,500 synthetic episodes. O-1001's C02 policy chose to
-wait near C03, then resumed after clearance increased. The separate one-step safety
-filter remains authoritative and recorded zero overrides in the verified run. This
-small tabular policy is a demonstration, not a trained production MARL policy.
+The run trains each agent for 2,500 synthetic episodes. The policies choose high-level
+yield actions from live positions, but do not learn from the completed run. The
+separate one-step safety filter remains authoritative. This small tabular policy is a
+demonstration, not a trained production MARL policy.
 
 ## Order and inventory workflow
 
-Synthetic fixtures define eight SKU-A units at picking and five SKU-B units at
-receiving. O-1001 reserves two SKU-A units and progresses through picking, packing,
-shipping, and complete. Replenishment R-1001 reserves three SKU-B units at receiving;
-C01 transfers these units to storage. [`orders.py`](../magwarehouse/sim/orders.py)
-records state events; [`inventory.py`](../magwarehouse/sim/inventory.py) records
-on-hand, reserved, and available stock plus transactions. These are in-memory demo
-ledgers, not persistent storage or a live WMS connection.
+Synthetic fixtures define six units of each SKU at their source zones. Each of three
+orders reserves one unit of each SKU and progresses through picking, packing, shipping,
+and complete. Each picker transfers its lines to packing, and the assigned lead carrier
+ships the full order. [`orders.py`](../magwarehouse/sim/orders.py) records state
+events; [`inventory.py`](../magwarehouse/sim/inventory.py) records on-hand, reserved,
+and available stock plus transactions. These are in-memory demo ledgers, not
+persistent storage or a live WMS connection.
 
-The package is not a separate MuJoCo object. Order ownership and stages are modeled
-as logical state attached to C02 and are labeled in the replay banner and order
-timeline. The replay still shows physical mover motion from the MuJoCo scene.
+The package is not a separate MuJoCo object. Order ownership and stages are modeled as
+logical state and labeled in the replay banner and order timeline. The team holds at
+its distributed packing slots for the configured 0.6-second demo dwell. A separate
+1.0-second feedback hold runs after all carriers reach their final route targets.
+Orders remain **SHIPPED** while the rest of the fleet finishes; all orders receive
+their **COMPLETE** event at global finalization. This is not a one-second delay after
+each individual shipment. The intervals distinguish stages in the replay; they are
+not estimates of real warehouse processing time. The replay still shows physical
+mover motion from the MuJoCo scene.
 
 ## Outputs and dashboard
 
@@ -109,29 +130,34 @@ Launch the dashboard with `python -m streamlit run dashboard/app.py`. It reads s
 artifacts and displays the twin, labeled fleet missions, order and inventory views,
 forecast evaluation, optimizer decision, and RL training/decision records.
 
-## Verified configuration run
+## Run validation
 
-```text
-Fleet complete: movers=3, start_together=true, orders_complete=1,
-steps=9898, time_s=9.898
-Collision monitor: no contacts; minimum separation observed=0.240 m
-Forecasts: synthetic training rows=204, demand MAE=0.237, ETA MAE=0.145
-Dispatcher: solver=highs, assigned O-1001 to C02
-RL: 2500 episodes per carrier, learned wait steps=3957, safety overrides=0
-Order O-1001: complete, SKU-A shipped=2
-Moving replay: 100 frames
-```
+Run `python -m scripts.run_demo` to generate fresh metrics and replay artifacts. The
+demo verifies all three orders and their SKU lines complete, and enforces the 0.225 m
+minimum center separation. Training records, inventory, and orders are synthetic.
 
-The configured minimum separation was 0.225 m; each carrier reached its target within
-the configured tolerances. The focused test suite reported `9 passed`. All model
-training data and inventory/order fixtures are synthetic.
+### Latest verified run
+
+The regenerated seed-42 run completed in 41.425 simulated seconds over 41,425 steps.
+All three orders completed, all nine item units shipped, and the final ledger retained
+three units of each SKU with zero reserved. There were no wall or mover contacts.
+Minimum observed center separation was 0.240 m against the 0.225 m requirement
+(0.015 m margin); peak speed was 0.326 m/s against the 0.35 m/s cap. Final position
+error was 0.0059 m and final speed was 0.01997 m/s, both within the configured
+tolerances.
+
+The held-out synthetic forecast MAE was 0.241 units for demand and 0.145 seconds for
+ETA (204 training rows, 52 validation rows). HiGHS assigned O-1001 to C02, O-1002 to
+C01, and O-1003 to C03. Each independent policy trained for 2,500 episodes; this run
+recorded zero RL wait steps and zero safety overrides. This is a successful scenario
+run, not evidence of real-world forecast performance or safety certification.
 
 ## Limitations
 
 The forecasting model, RL traffic environment, and order feed use synthetic data.
-Only one order is route-feasible for assignment in this small scenario. It does not
-establish real demand/ETA accuracy, large-fleet throughput, dynamic task-allocation
-performance, failure recovery, live inventory integration, or physical performance.
+This small three-order/three-carrier scenario does not establish real demand/ETA
+accuracy, large-fleet throughput, dynamic task-allocation performance, failure
+recovery, live inventory integration, or physical performance.
 Validate against real historical data and compare with the deterministic baseline
 before operational use. The underlying MagBotSim model is not a dedicated magnetic
 field simulation.

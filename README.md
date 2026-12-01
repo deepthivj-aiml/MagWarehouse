@@ -1,9 +1,15 @@
 # MagWarehouse — Coordinated Fleet Demo
 
 MagWarehouse is an independent warehouse-transport simulation study built with
-MagBotSim and MuJoCo. Three movers run concurrent routes on a tile grid, while the
-demo connects synthetic order fulfillment, inventory accounting, ML forecasts,
-forecast-aware dispatch, and per-carrier RL yielding policies.
+MagBotSim and MuJoCo. Three movers collaboratively pick lines for three orders,
+rendezvous at separate packing slots, and deliver completed orders while the demo
+connects inventory accounting, ML forecasts, optimized dispatch, and per-carrier RL
+yielding policies.
+
+For a beginner-friendly code/file walkthrough, feedback-control explanation,
+ML/RL/dispatch guide, run evaluation, screenshots, and interview preparation, see the
+[guide source](docs/MAGWAREHOUSE_BEGINNER_AND_INTERVIEW_GUIDE.md) and its
+[PDF version](docs/MagWarehouse_Beginner_Interview_Guide.pdf).
 
 This is not affiliated with Radiant Robotics, does not reproduce commercial hardware,
 and does not simulate electromagnetic fields. Order and stock records are synthetic,
@@ -11,26 +17,34 @@ not a live warehouse-management-system feed. See [docs/LICENSING.md](docs/LICENS
 
 ## What the demo does
 
-- **C01** moves from receiving to storage and transfers three units of SKU-B.
-- **C03** moves from shipping to receiving.
-- **C02** moves from picking through packing to shipping to fulfill O-1001
-  (two units of SKU-A).
-- Only C02 carries the order. The order flow is **PICK > PACK > SHIP > COMPLETE**;
-  C01 is a SKU-B replenishment trip and C03 is an empty repositioning trip. They run
-  concurrently, but are different missions—not three order deliveries.
-- All movers start at simulation time zero and advance on each shared MuJoCo step.
-  Their independent route followers and RL move/wait decisions run behind a predictive
-  clearance filter and MagBotSim wall/mover collision checks.
+- C01, C02, and C03 each pick their assigned SKU line for all three orders from
+  receiving, picking, and storage respectively. Each order contains one unit of each
+  SKU, and inventory reservations, transfers to packing, and shipment are recorded.
+- All three carriers arrive at distinct, clearance-separated packing slots. The replay
+  shows **PICKING > PICKED / TO PACK > PACKED AT PACKING > SHIPPED > COMPLETE**.
+  HiGHS assigns a distinct lead carrier to each order; carriers depart packing in
+  route-safe groups to avoid head-on traffic.
+- Carriers start moving together at simulation time zero. Every shared MuJoCo step
+  reads their current positions and velocities, updates the XY feedback controllers,
+  applies RL move/yield choices, and enforces predictive separation and MagBotSim
+  collision checks.
+- Packing has a configurable 0.6-second demo dwell. A separate 1.0-second finalization
+  feedback hold follows all carrier route completions; orders remain **SHIPPED** until
+  the fleet-level **COMPLETE** marker. This is not a one-second delay after each
+  shipment. These are presentation intervals, not real processing-time estimates.
 - A NumPy least-squares model forecasts demand and carrier ETA from reproducible
   synthetic samples. Forecasts feed a MILP dispatcher that assigns route-feasible
   carriers to orders.
 - Each carrier has an independent tabular Q-learning policy, trained on synthetic
-  traffic episodes, that chooses to move or yield near another mover.
+  traffic episodes, that chooses to move or yield near another active mover. Finished
+  carriers remain in physical safety checks but no longer cause unnecessary RL waits.
 - The order lifecycle and inventory reservations, transfers, and shipment are recorded
   as timestamped CSV artifacts.
 
 The ML/RL artifacts demonstrate an end-to-end prototype; they are **not operational
 predictions** because no real warehouse history was provided.
+Forecasts and RL policies are prepared before each run; the measured simulation output
+is recorded but does not retrain the models or re-optimize routes online.
 
 ## Run
 
@@ -70,24 +84,15 @@ The replay banner and route map label the order carrier, current order stage, an
 carrier's distinct mission. The package itself is tracked logically; it is not a
 separate physical object in the MuJoCo scene.
 
-## Verified run
+## Latest run
 
-The checked-in configuration produced:
-
-```text
-Fleet complete: movers=3, start_together=true, orders_complete=1,
-steps=9898, time_s=9.898
-Collision monitor: no contacts; minimum separation observed=0.240 m
-Forecasts: synthetic training rows=204, demand MAE=0.237, ETA MAE=0.145
-Dispatcher: solver=highs, assigned O-1001 to C02
-RL: 2500 episodes per carrier, learned wait steps=3957, safety overrides=0
-Order O-1001: complete, SKU-A shipped=2
-Moving replay: 100 frames
-```
-
-The configured minimum center separation is 0.225 m. Each carrier reached its target
-within the configured position and velocity tolerances. The figures below are outputs
-from the simulation, not physical measurements or forecasts.
+Run `python -m scripts.run_demo` to regenerate the replay and measured artifacts. The
+run checks that all three orders complete, all three lines per order ship, and mover
+clearance stays above the configured 0.225 m minimum. Reported run metrics are written
+to `results/`. The latest seed-42 run completed all three orders in 41.425 simulated
+seconds, with no collision contacts and a 0.240 m minimum mover-center separation
+against the 0.225 m requirement. Forecast metrics are measured on held-out synthetic
+data; none of these are physical measurements or operational forecasts.
 
 ![Final MagBotSim fleet frame](results/stage2_frame.png)
 

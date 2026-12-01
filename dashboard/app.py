@@ -2,6 +2,7 @@
 
 import base64
 import csv
+import json
 from pathlib import Path
 
 import streamlit as st
@@ -38,8 +39,8 @@ def main() -> None:
     st.set_page_config(page_title="MagWarehouse Digital Twin", layout="wide")
     st.title("MagWarehouse | Coordinated Fleet Digital Twin")
     st.caption(
-        "Three MagBotSim movers, a synthetic fulfillment order, and an auditable "
-        "inventory ledger. The dashboard reads saved demo artifacts."
+        "Three MagBotSim movers collaborate on three multi-line orders; ML forecasts, "
+        "HiGHS dispatch, and an auditable inventory ledger support the demo."
     )
     missing = [name for name in ARTIFACT_NAMES if not (RESULTS / name).is_file()]
     if missing:
@@ -87,12 +88,11 @@ def main() -> None:
             column.caption(summary["mission"])
         order_summaries = [row for row in summaries if row["mission_type"] == "order"]
         if order_summaries:
-            order_summary = order_summaries[0]
             st.info(
-                f"Order movement: {order_summary['order_id']} rides on "
-                f"{order_summary['carrier_id']} along the labeled PICK > PACK > SHIP route. "
-                "C01 replenishes inventory and C03 repositions; they are not carrying this order. "
-                "The package is tracked as order state, not as a separate physical object in MuJoCo."
+                "C01, C02, and C03 each pick a different SKU line for all three orders, "
+                "meet at the shared packing station, then dispatch assigns one lead carrier "
+                "to ship each completed order. Packages and line consolidation are logical "
+                "order state, not separate physical objects in MuJoCo."
             )
         st.subheader("MagBotSim rendered fleet motion")
         animation_path = RESULTS / "stage2_animation.gif"
@@ -136,17 +136,25 @@ def main() -> None:
             for row in order_events
         }
         for order in orders:
+            lines = json.loads(order["items_json"])
             st.markdown(
-                f"**{order['order_id']}** — {order['quantity']} x {order['sku']}, "
-                f"carried by **{order['carrier_id']}**: "
-                f"{order['source_zone'].upper()} > {order['packing_zone'].upper()} > "
-                f"{order['shipping_zone'].upper()}"
+                f"**{order['order_id']}** — {order['quantity']} units "
+                f"({order['sku']}); team pickers: **{order['contributors']}**; "
+                f"lead shipper: **{order['carrier_id']}**"
             )
-            stage_columns = st.columns(4)
+            st.caption(
+                " | ".join(
+                    f"{line['quantity']} x {line['sku']} from {line['source_zone']} "
+                    f"(picked by {line['carrier_id']})"
+                    for line in lines
+                )
+                + f" → {order['packing_zone']} → {order['shipping_zone']}"
+            )
+            stage_columns = st.columns(5)
             for column, status, label in zip(
                 stage_columns,
-                ("picking", "packed", "shipped", "complete"),
-                ("PICK", "PACK", "SHIP", "COMPLETE"),
+                ("picking", "picked", "packed", "shipped", "complete"),
+                ("PICKING", "PICKED / TO PACK", "PACKED", "SHIPPED", "COMPLETE"),
             ):
                 time_s = event_lookup.get((order["order_id"], status))
                 column.metric(
@@ -171,8 +179,9 @@ def main() -> None:
         st.dataframe(forecasts, width="stretch", hide_index=True)
         st.subheader("Forecast-aware optimizer")
         st.caption(
-            "HiGHS is the open-source MILP backend used here. Gurobi is available as an "
-            "optional backend for users with gurobipy and a valid local license."
+            "ML demand forecasts and ETA estimates inform the MILP lead-carrier assignment "
+            "for each order. HiGHS is the open-source backend; Gurobi is optional for users "
+            "with gurobipy and a valid local license."
         )
         st.dataframe(dispatch_decisions, width="stretch", hide_index=True)
         st.subheader("Independent Q-learning policies")

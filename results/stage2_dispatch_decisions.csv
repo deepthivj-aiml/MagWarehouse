@@ -1,2 +1,4 @@
 order_id,sku,quantity,carrier_id,predicted_demand_units,predicted_eta_s,priority_score,decision,model_source,solver
-O-1001,SKU-A,2,C02,3.9870208908151983,1.505269903665301,1.5914536333917721,assigned,synthetic_demo,highs
+O-1001,"SKU-A, SKU-B, SKU-C",3,C02,17.22368650805817,5.615870820272904,2.6033891797403164,assigned,synthetic_demo,highs
+O-1002,"SKU-A, SKU-B, SKU-C",3,C01,17.22368650805817,7.671171278576706,1.986316029832279,assigned,synthetic_demo,highs
+O-1003,"SKU-A, SKU-B, SKU-C",3,C03,17.22368650805817,6.986071125808771,2.1567158915472193,assigned,synthetic_demo,highs

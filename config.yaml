@@ -1,52 +1,77 @@
 seed: 42
 
 layout:
-  shape: [4, 4]
+  shape: [6, 6]
   tile_size_m: [0.24, 0.24, 0.0352]
   restricted_tiles:
     - [1, 1]
     - [2, 1]
   zones:
     receiving: [[0, 0]]
-    storage: [[3, 0]]
+    storage: [[5, 0]]
     picking: [[0, 3]]
-    packing: [[3, 3]]
-    shipping: [[3, 2]]
+    packing: [[3, 5], [1, 5], [5, 5]]
+    shipping: [[3, 4], [1, 4], [5, 4]]
+    staging: [[0, 4]]
+    prepack: [[1, 2]]
+    aisle: [[1, 0]]
 
 carriers:
   - id: C01
     start_zone: receiving
-    target_zone: storage
-    inventory_transfer:
-      reference: R-1001
-      sku: SKU-B
-      quantity: 3
-      source_zone: receiving
-      target_zone: storage
+    target_zone: staging
+    waypoint_tiles: [[3, 5], [3, 4]]
+    pick_zone: receiving
+    departure_group: 0
   - id: C02
     start_zone: picking
-    target_zone: shipping
-    waypoints: [packing]
+    target_zone: storage
+    waypoint_tiles: [[1, 5], [1, 4]]
+    pick_zone: picking
+    departure_group: 1
   - id: C03
-    start_zone: shipping
+    start_zone: storage
     target_zone: receiving
+    waypoint_tiles: [[5, 5], [5, 4], [5, 2], [3, 2], [3, 0]]
+    pick_zone: storage
+    departure_group: 0
 
 inventory:
   - sku: SKU-A
     zone: picking
-    on_hand: 8
+    on_hand: 6
   - sku: SKU-B
     zone: receiving
-    on_hand: 5
+    on_hand: 6
+  - sku: SKU-C
+    zone: storage
+    on_hand: 6
 
 orders:
   - id: O-1001
     carrier_id: auto
-    sku: SKU-A
-    quantity: 2
-    source_zone: picking
     packing_zone: packing
     shipping_zone: shipping
+    items:
+      - {sku: SKU-A, quantity: 1, source_zone: picking, carrier_id: C02}
+      - {sku: SKU-B, quantity: 1, source_zone: receiving, carrier_id: C01}
+      - {sku: SKU-C, quantity: 1, source_zone: storage, carrier_id: C03}
+  - id: O-1002
+    carrier_id: auto
+    packing_zone: packing
+    shipping_zone: shipping
+    items:
+      - {sku: SKU-A, quantity: 1, source_zone: picking, carrier_id: C02}
+      - {sku: SKU-B, quantity: 1, source_zone: receiving, carrier_id: C01}
+      - {sku: SKU-C, quantity: 1, source_zone: storage, carrier_id: C03}
+  - id: O-1003
+    carrier_id: auto
+    packing_zone: packing
+    shipping_zone: shipping
+    items:
+      - {sku: SKU-A, quantity: 1, source_zone: picking, carrier_id: C02}
+      - {sku: SKU-B, quantity: 1, source_zone: receiving, carrier_id: C01}
+      - {sku: SKU-C, quantity: 1, source_zone: storage, carrier_id: C03}
 
 learning:
   synthetic_training_rows: 256
@@ -58,7 +83,7 @@ optimization:
   dispatch_solver: highs
 
 simulation:
-  max_steps: 10000
+  max_steps: 60000
   max_speed_mps: 0.35
   max_acceleration_mps2: 2.0
   position_gain_per_s: 2.0
@@ -78,3 +103,5 @@ simulation:
   render_height: 720
   animation_frame_stride_steps: 100
   animation_frame_duration_ms: 100
+  packing_dwell_s: 0.6
+  order_completion_dwell_s: 1.0

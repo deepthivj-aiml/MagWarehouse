@@ -1,6 +1,13 @@
 forecast_type,model_source,forecast_horizon,sku,zone,order_id,carrier_id,on_hand_units,available_units,predicted_demand_units,predicted_eta_s,priority_score,route_feasible,assigned,solver
-demand,synthetic_demo,next_shift,SKU-A,picking,,,8,6,3.9870208908151983,,,,,
-demand,synthetic_demo,next_shift,SKU-B,receiving,,,5,2,4.7445571847017405,,,,,
-carrier_eta,synthetic_demo,to_pickup,SKU-A,picking,O-1001,C01,8,6,3.9870208908151983,3.560570361969103,0.8742373375188394,False,False,highs
-carrier_eta,synthetic_demo,to_pickup,SKU-A,picking,O-1001,C03,8,6,3.9870208908151983,4.245670514737037,0.7600593441037091,False,False,highs
-carrier_eta,synthetic_demo,to_pickup,SKU-A,picking,O-1001,C02,8,6,3.9870208908151983,1.505269903665301,1.5914536333917721,True,True,highs
+demand,synthetic_demo,next_shift,SKU-A,picking,,,6,3,5.327785817666383,,,,,
+demand,synthetic_demo,next_shift,SKU-B,receiving,,,6,3,5.741228836019389,,,,,
+demand,synthetic_demo,next_shift,SKU-C,storage,,,6,3,6.1546718543723955,,,,,
+carrier_eta,synthetic_demo,to_shipping,"SKU-A, SKU-B, SKU-C","picking, receiving, storage",O-1001,C01,18,9,17.22368650805817,7.671171278576706,1.986316029832279,True,False,highs
+carrier_eta,synthetic_demo,to_shipping,"SKU-A, SKU-B, SKU-C","picking, receiving, storage",O-1001,C03,18,9,17.22368650805817,6.986071125808771,2.1567158915472193,True,False,highs
+carrier_eta,synthetic_demo,to_shipping,"SKU-A, SKU-B, SKU-C","picking, receiving, storage",O-1001,C02,18,9,17.22368650805817,5.615870820272904,2.6033891797403164,True,True,highs
+carrier_eta,synthetic_demo,to_shipping,"SKU-A, SKU-B, SKU-C","picking, receiving, storage",O-1002,C01,18,9,17.22368650805817,7.671171278576706,1.986316029832279,True,True,highs
+carrier_eta,synthetic_demo,to_shipping,"SKU-A, SKU-B, SKU-C","picking, receiving, storage",O-1002,C03,18,9,17.22368650805817,6.986071125808771,2.1567158915472193,True,False,highs
+carrier_eta,synthetic_demo,to_shipping,"SKU-A, SKU-B, SKU-C","picking, receiving, storage",O-1002,C02,18,9,17.22368650805817,5.615870820272904,2.6033891797403164,True,False,highs
+carrier_eta,synthetic_demo,to_shipping,"SKU-A, SKU-B, SKU-C","picking, receiving, storage",O-1003,C01,18,9,17.22368650805817,7.671171278576706,1.986316029832279,True,False,highs
+carrier_eta,synthetic_demo,to_shipping,"SKU-A, SKU-B, SKU-C","picking, receiving, storage",O-1003,C03,18,9,17.22368650805817,6.986071125808771,2.1567158915472193,True,True,highs
+carrier_eta,synthetic_demo,to_shipping,"SKU-A, SKU-B, SKU-C","picking, receiving, storage",O-1003,C02,18,9,17.22368650805817,5.615870820272904,2.6033891797403164,True,False,highs

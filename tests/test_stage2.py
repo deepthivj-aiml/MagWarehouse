@@ -47,7 +47,8 @@ def test_layout_exposes_zones_and_restricted_tiles() -> None:
     layout = WarehouseLayout.from_config(load_config()["layout"])
     assert layout.tiles[1, 1] == 0
     assert layout.first_tile("receiving") == (0, 0)
-    assert layout.zone_at((3, 0)) == "storage"
+    assert layout.zone_at((5, 0)) == "storage"
+    assert layout.zone_at((0, 4)) == "staging"
     assert layout.zone_at((2, 2)) is None
 
 
@@ -110,10 +111,14 @@ def test_transfer_planner_preserves_waypoints_and_routes_all_carriers() -> None:
         minimum_separation_m=0.225,
     )
     assert {plan.carrier_id for plan in plans} == {"C01", "C02", "C03"}
-    packing_tile = layout.first_tile("packing")
+    order_task = next(task for task in config["carriers"] if task["id"] == "C02")
     order_plan = next(plan for plan in plans if plan.carrier_id == "C02")
-    assert packing_tile in order_plan.route
-    assert order_plan.route[-1] == layout.first_tile("shipping")
+    packing_index = order_plan.route.index(tuple(order_task["waypoint_tiles"][0]))
+    shipping_index = order_plan.route.index(
+        tuple(order_task["waypoint_tiles"][1]), packing_index + 1
+    )
+    assert packing_index < shipping_index
+    assert order_plan.route[-1] == layout.first_tile("storage")
 
 
 def test_synthetic_forecasters_have_reproducible_holdout_metrics() -> None:
@@ -124,7 +129,9 @@ def test_synthetic_forecasters_have_reproducible_holdout_metrics() -> None:
     assert first.demand_mae < 0.4
     assert first.eta_mae < 0.3
     assert first.predict_demand("SKU-A", 9, 1, 6, 1) >= 0
+    assert first.predict_demand("SKU-C", 9, 1, 6, 1) >= 0
     assert first.predict_eta(0.0, 0) >= 0
+
 
 def test_fleet_agents_move_together_without_clearance_breach() -> None:
     config = load_config()
@@ -135,14 +142,28 @@ def test_fleet_agents_move_together_without_clearance_breach() -> None:
     arrivals: list[tuple[str, tuple[int, int], float]] = []
     orders = [FulfillmentOrder.from_config(spec) for spec in config["orders"]]
     ledger = InventoryLedger(config["inventory"])
-    ledger.reserve(orders[0].order_id, orders[0].sku, orders[0].source_zone, orders[0].quantity, 0.0)
+    for order in orders:
+        for line in order.items:
+            ledger.reserve(
+                f"{order.order_id}:{line.sku}:{line.source_zone}:{line.carrier_id}",
+                line.sku,
+                line.source_zone,
+                line.quantity,
+                0.0,
+            )
     forecasts = train_forecasters(seed=42, row_count=128)
     dispatch = dispatch_orders(orders, plans, layout, ledger, forecasts, solver="highs")
     agents, _ = train_yield_agents(carrier_ids, seed=42, episodes=2500)
     priorities = carrier_priority_ranks(plans)
-    assert orders[0].carrier_id == "C02"
+    assert len(orders) == 3
+    assert all(len(order.items) == 3 for order in orders)
+    assert {order.carrier_id for order in orders} == set(carrier_ids)
     assert dispatch.decisions[0]["solver"] == "highs"
-    assert priorities["C01"] < priorities["C03"] < priorities["C02"]
+    assert set(priorities.values()) == set(range(len(carrier_ids)))
+    rendezvous_slots = {
+        str(task["id"]): tuple(task["waypoint_tiles"][0])
+        for task in config["carriers"]
+    }
     assert agents["C02"].choose_action(TrafficState.CONFLICT_YIELD) is TrafficAction.WAIT
     try:
         result = run_fleet(
@@ -152,6 +173,26 @@ def test_fleet_agents_move_together_without_clearance_breach() -> None:
             on_tile_reached=lambda carrier_id, tile, time_s: arrivals.append((carrier_id, tile, time_s)),
             yield_agents=agents,
             priority_ranks=priorities,
+            service_dwell_s={
+                (carrier_id, rendezvous_slots[carrier_id]): 0.2
+                for carrier_id in carrier_ids
+            },
+            rendezvous_stops={layout.first_tile("packing"): rendezvous_slots},
+            rendezvous_departure_order={
+                layout.first_tile("packing"): [
+                    [
+                        str(task["id"])
+                        for task in config["carriers"]
+                        if int(task["departure_group"]) == group_index
+                    ]
+                    for group_index in sorted({
+                        int(task["departure_group"]) for task in config["carriers"]
+                    })
+                ]
+            },
+            completion_hold_s=float(
+                config["simulation"]["order_completion_dwell_s"]
+            ),
         )
         assert all(result.traces[carrier_id][0][1] == 0.0 for carrier_id in carrier_ids)
         assert all(
@@ -159,17 +200,52 @@ def test_fleet_agents_move_together_without_clearance_breach() -> None:
             for index, carrier_id in enumerate(carrier_ids)
         )
         assert len({len(result.traces[carrier_id]) for carrier_id in carrier_ids}) == 1
-        assert max(result.completion_times_s.values()) == pytest.approx(float(world.env.data.time))
+        assert float(world.env.data.time) == pytest.approx(
+            max(result.completion_times_s.values())
+            + round(
+                float(config["simulation"]["order_completion_dwell_s"])
+                / float(world.env.cycle_time)
+            )
+            * float(world.env.cycle_time)
+        )
+        final_positions = world.env.get_mover_qpos(world.env.mover_names, add_noise=False)
+        final_velocities = world.env.get_mover_qvel(world.env.mover_names, add_noise=False)
+        assert all(
+            np.linalg.norm(
+                final_positions[index, :2] - world.target_xy[index]
+            )
+            <= float(config["simulation"]["position_tolerance_m"])
+            for index in range(world.num_movers)
+        )
+        assert all(
+            np.linalg.norm(final_velocities[index, :2])
+            <= float(config["simulation"]["velocity_tolerance_mps"])
+            for index in range(world.num_movers)
+        )
         assert world.minimum_observed_separation_m >= world.minimum_separation_m
-        assert result.decision_counts["C02"]["wait"] > 0
-        assert any(
-            event["carrier_id"] == "C02" and event["action"] == "wait"
-            for event in result.policy_events
-        )
-        c02_arrivals = [tile for carrier_id, tile, _ in arrivals if carrier_id == "C02"]
-        assert c02_arrivals.index(layout.first_tile("packing")) < c02_arrivals.index(
-            layout.first_tile("shipping")
-        )
+        assert result.decision_counts["C02"]["move"] > 0
+        packing_times = {
+            carrier_id: next(
+                time_s for reached_id, tile, time_s in arrivals
+                if reached_id == carrier_id and tile == rendezvous_slots[carrier_id]
+            )
+            for carrier_id in carrier_ids
+        }
+        last_arrival_s = max(packing_times.values())
+        for carrier_id in carrier_ids:
+            packing_samples = [
+                sample for sample in result.traces[carrier_id]
+                if packing_times[carrier_id] <= sample[1] <= last_arrival_s + 0.2
+            ]
+            assert packing_samples[-1][1] - packing_samples[0][1] >= (
+                last_arrival_s - packing_times[carrier_id] + 0.19
+            )
+            assert all(
+                np.linalg.norm(
+                    np.asarray(sample[2:4]) - world.tile_position(rendezvous_slots[carrier_id])
+                ) < 0.03
+                for sample in packing_samples
+            )
     finally:
         world.close()
 
@@ -186,6 +262,7 @@ def test_inventory_reservation_transfer_and_order_completion() -> None:
         ledger.reserve("O-bad", "SKU-A", "picking", 1.5, 0.0)
 
     order.transition(OrderStatus.PICKING, 1.0)
+    order.transition(OrderStatus.PICKED, 1.5)
     ledger.transfer_reserved(order.order_id, order.sku, "picking", "packing", 2, 2.0)
     order.transition(OrderStatus.PACKED, 2.0)
     ledger.ship(order.order_id, order.sku, "packing", 2, 3.0)
@@ -195,4 +272,7 @@ def test_inventory_reservation_transfer_and_order_completion() -> None:
     assert order.status is OrderStatus.COMPLETE
     assert ledger.available("SKU-A", "picking") == 1
     assert ledger.on_hand[("SKU-A", "packing")] == 0
+    assert [event["status"] for event in order.events] == [
+        "created", "reserved", "picking", "picked", "packed", "shipped", "complete"
+    ]
     assert [entry["event"] for entry in ledger.transactions] == ["reserved", "transferred", "shipped"]

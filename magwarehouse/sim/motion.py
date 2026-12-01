@@ -92,8 +92,12 @@ def run_fleet(
     frame_stride: int = 0,
     yield_agents: Mapping[str, IndependentYieldAgent] | None = None,
     priority_ranks: Mapping[str, int] | None = None,
+    service_dwell_s: Mapping[tuple[str, Tile], float] | None = None,
+    rendezvous_stops: Mapping[Tile, Mapping[str, Tile]] | None = None,
+    rendezvous_departure_order: Mapping[Tile, Sequence[Sequence[str]]] | None = None,
+    completion_hold_s: float = 0.0,
 ) -> FleetRunResult:
-    """Advance all carriers together with learned yielding and a predictive safety filter."""
+    """Advance the fleet together and optionally hold final targets with feedback."""
     if len(carrier_ids) != world.num_movers or len(set(carrier_ids)) != len(carrier_ids):
         raise ValueError("carrier_ids must uniquely identify every mover in the world")
     if set(routes) != set(carrier_ids):
@@ -108,6 +112,8 @@ def run_fleet(
         raise ValueError("priority_ranks must assign each carrier a unique rank")
     if frame_callback is not None and frame_stride < 1:
         raise ValueError("frame_stride must be positive when capturing frames")
+    if not np.isfinite(completion_hold_s) or completion_hold_s < 0:
+        raise ValueError("completion_hold_s must be finite and non-negative")
 
     ordered_routes = [tuple(routes[carrier_id]) for carrier_id in carrier_ids]
     for mover_index, route in enumerate(ordered_routes):
@@ -118,6 +124,7 @@ def run_fleet(
 
     traces = {carrier_id: [] for carrier_id in carrier_ids}
     target_indices = [1] * world.num_movers
+    hold_until_steps = [0] * world.num_movers
     done = [len(route) <= 1 for route in ordered_routes]
     completion_times = {
         carrier_ids[index]: 0.0 for index, is_done in enumerate(done) if is_done
@@ -133,6 +140,64 @@ def run_fleet(
 
     settings = world.settings
     dt = float(world.env.cycle_time)
+    route_by_carrier = dict(zip(carrier_ids, ordered_routes))
+    service_dwell_steps: dict[tuple[str, Tile], int] = {}
+    for (carrier_id, tile), dwell_s in (service_dwell_s or {}).items():
+        if carrier_id not in route_by_carrier or tile not in route_by_carrier[carrier_id]:
+            raise ValueError(f"service dwell refers to an unknown route stop: {carrier_id} {tile}")
+        if not np.isfinite(dwell_s) or dwell_s < 0:
+            raise ValueError("service dwell durations must be finite and non-negative")
+        service_dwell_steps[(carrier_id, tile)] = round(float(dwell_s) / dt)
+    rendezvous_participants: dict[Tile, frozenset[str]] = {}
+    rendezvous_slots: dict[Tile, Mapping[str, Tile]] = {}
+    rendezvous_orders: dict[Tile, tuple[tuple[str, ...], ...]] = {}
+    rendezvous_stop_by_carrier_tile: dict[tuple[str, Tile], Tile] = {}
+    carrier_indices = {carrier_id: index for index, carrier_id in enumerate(carrier_ids)}
+    for rendezvous_id, stops in (rendezvous_stops or {}).items():
+        participant_set = frozenset(stops)
+        if (
+            len(participant_set) < 2
+            or not participant_set <= set(carrier_ids)
+            or any(
+                stops[carrier_id] not in route_by_carrier[carrier_id]
+                for carrier_id in participant_set
+            )
+        ):
+            raise ValueError(
+                f"rendezvous {rendezvous_id} must have at least two participants "
+                "with stops on their routes"
+            )
+        slot_positions = [world.tile_position(stops[carrier_id]) for carrier_id in participant_set]
+        if any(
+            np.linalg.norm(slot_positions[first] - slot_positions[second])
+            < world.minimum_separation_m
+            for first in range(len(slot_positions))
+            for second in range(first + 1, len(slot_positions))
+        ):
+            raise ValueError(f"rendezvous {rendezvous_id} slots violate mover separation")
+        rendezvous_participants[rendezvous_id] = participant_set
+        rendezvous_slots[rendezvous_id] = dict(stops)
+        for carrier_id, tile in stops.items():
+            rendezvous_stop_by_carrier_tile[(carrier_id, tile)] = rendezvous_id
+    for rendezvous_id, departure_order in (rendezvous_departure_order or {}).items():
+        ordered_groups = tuple(tuple(group) for group in departure_order)
+        ordered_participants = tuple(
+            carrier_id for group in ordered_groups for carrier_id in group
+        )
+        if (
+            rendezvous_id not in rendezvous_participants
+            or not ordered_groups
+            or any(not group for group in ordered_groups)
+            or len(ordered_participants) != len(set(ordered_participants))
+            or set(ordered_participants) != rendezvous_participants[rendezvous_id]
+        ):
+            raise ValueError(
+                f"rendezvous {rendezvous_id} departure groups must list every participant once"
+            )
+        rendezvous_orders[rendezvous_id] = ordered_groups
+    rendezvous_arrivals: dict[Tile, set[str]] = {}
+    rendezvous_release_steps: dict[Tile, int] = {}
+    stopped_tiles: list[Tile | None] = [None] * world.num_movers
     for _ in range(int(settings["max_steps"]) + 1):
         positions = world.env.get_mover_qpos(world.env.mover_names, add_noise=False)
         velocities = world.env.get_mover_qvel(world.env.mover_names, add_noise=False)
@@ -152,12 +217,87 @@ def run_fleet(
             ):
                 if on_tile_reached is not None:
                     on_tile_reached(carrier_id, target_tile, time_s)
+                stopped_tiles[index] = target_tile
+                hold_until_steps[index] = step + service_dwell_steps.get(
+                    (carrier_id, target_tile), 0
+                )
+                rendezvous_id = rendezvous_stop_by_carrier_tile.get(
+                    (carrier_id, target_tile)
+                )
+                participants = rendezvous_participants.get(rendezvous_id)
+                if participants is not None:
+                    arrivals = rendezvous_arrivals.setdefault(rendezvous_id, set())
+                    arrivals.add(carrier_id)
+                    if participants <= arrivals:
+                        dwell_steps = max(
+                            service_dwell_steps.get(
+                                (participant, rendezvous_slots[rendezvous_id][participant]),
+                                0,
+                            )
+                            for participant in participants
+                        )
+                        rendezvous_release_steps[rendezvous_id] = step + dwell_steps
                 target_indices[index] += 1
                 if target_indices[index] == len(route):
                     done[index] = True
                     completion_times[carrier_id] = time_s
 
         if all(done):
+            hold_steps = round(completion_hold_s / dt)
+            final_targets = [
+                world.tile_position(route[-1]) for route in ordered_routes
+            ]
+            for _ in range(hold_steps):
+                hold_positions = world.env.get_mover_qpos(
+                    world.env.mover_names, add_noise=False
+                )
+                hold_velocities = world.env.get_mover_qvel(
+                    world.env.mover_names, add_noise=False
+                )
+                hold_targets = [target.copy() for target in final_targets]
+                hold_accelerations = np.asarray(
+                    [
+                        _bounded_acceleration(
+                            final_targets[index] - hold_positions[index, :2],
+                            hold_velocities[index, :2],
+                            settings,
+                        )
+                        for index in range(world.num_movers)
+                    ]
+                )
+                overridden = _apply_safety_filter(
+                    world,
+                    carrier_ids,
+                    hold_positions,
+                    hold_velocities,
+                    hold_accelerations,
+                    hold_targets,
+                    priorities,
+                    [False] * world.num_movers,
+                    dt,
+                )
+                world.step_accelerations(hold_accelerations)
+                hold_time_s = float(world.env.data.time)
+                hold_step = round(hold_time_s / dt)
+                positions = world.env.get_mover_qpos(
+                    world.env.mover_names, add_noise=False
+                )
+                velocities = world.env.get_mover_qvel(
+                    world.env.mover_names, add_noise=False
+                )
+                for index, carrier_id in enumerate(carrier_ids):
+                    traces[carrier_id].append(
+                        (
+                            hold_step,
+                            hold_time_s,
+                            *positions[index, :2],
+                            *velocities[index, :2],
+                        )
+                    )
+                    if overridden[index]:
+                        decision_counts[carrier_id]["safety_override"] += 1
+                if frame_callback is not None and hold_step % frame_stride == 0:
+                    _capture_frame(world, frame_callback)
             if frame_callback is not None:
                 _capture_frame(world, frame_callback)
             return FleetRunResult(traces, completion_times, policy_events, decision_counts)
@@ -168,15 +308,47 @@ def run_fleet(
         actions: list[TrafficAction] = []
         states: list[TrafficState] = []
         nearest_gaps: list[float] = []
+        service_holds = []
+        for index, carrier_id in enumerate(carrier_ids):
+            tile = stopped_tiles[index]
+            holding = step < hold_until_steps[index]
+            rendezvous_id = (
+                rendezvous_stop_by_carrier_tile.get((carrier_id, tile))
+                if tile is not None else None
+            )
+            participants = rendezvous_participants.get(rendezvous_id)
+            if participants is not None:
+                arrivals = rendezvous_arrivals.get(rendezvous_id, set())
+                holding = holding or not participants <= arrivals
+                holding = holding or step < rendezvous_release_steps.get(rendezvous_id, 0)
+                ordered_groups = rendezvous_orders.get(rendezvous_id, ())
+                participant_group = next(
+                    (
+                        index for index, group in enumerate(ordered_groups)
+                        if carrier_id in group
+                    ),
+                    0,
+                )
+                holding = holding or any(
+                    not done[carrier_indices[previous_carrier]]
+                    for group in ordered_groups[:participant_group]
+                    for previous_carrier in group
+                )
+            service_holds.append(holding)
         for index, carrier_id in enumerate(carrier_ids):
             neighbors = [
                 (float(np.linalg.norm(positions[index, :2] - positions[other, :2])), other)
                 for other in range(world.num_movers)
-                if other != index
+                if other != index and not done[other]
             ]
-            nearest_gap, nearest_index = min(neighbors)
+            nearest_gap, nearest_index = min(neighbors, default=(float("inf"), index))
             nearest_gaps.append(nearest_gap)
-            if yield_agents is None or done[index] or nearest_gap >= yield_distance_m:
+            if (
+                service_holds[index]
+                or yield_agents is None
+                or done[index]
+                or nearest_gap >= yield_distance_m
+            ):
                 state = TrafficState.CLEAR
                 action = TrafficAction.MOVE
             elif priorities[carrier_id] < priorities[carrier_ids[nearest_index]]:
@@ -187,17 +359,20 @@ def run_fleet(
                 action = yield_agents[carrier_id].choose_action(state)
             states.append(state)
             actions.append(action)
-            if not done[index]:
+            if not done[index] and not service_holds[index]:
                 decision_counts[carrier_id][action.name.lower()] += 1
 
-        targets = [
-            positions[index, :2].copy()
-            if actions[index] is TrafficAction.WAIT
-            else world.tile_position(
-                ordered_routes[index][target_indices[index] if not done[index] else -1]
-            )
-            for index in range(world.num_movers)
-        ]
+        targets = []
+        for index in range(world.num_movers):
+            if actions[index] is TrafficAction.WAIT:
+                targets.append(positions[index, :2].copy())
+            elif service_holds[index]:
+                targets.append(
+                    world.tile_position(ordered_routes[index][target_indices[index] - 1])
+                )
+            else:
+                target_index = target_indices[index] if not done[index] else -1
+                targets.append(world.tile_position(ordered_routes[index][target_index]))
         accelerations = np.asarray(
             [
                 _bounded_acceleration(
@@ -213,7 +388,7 @@ def run_fleet(
             if overridden[index]:
                 decision_counts[carrier_id]["safety_override"] += 1
                 actions[index] = TrafficAction.WAIT
-            if actions[index] != last_actions[carrier_id]:
+            if not service_holds[index] and actions[index] != last_actions[carrier_id]:
                 policy_events.append(
                     {
                         "time_s": time_s,

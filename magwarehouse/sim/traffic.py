@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 
-from .layout import Tile, WarehouseLayout
+from .layout import Tile, WarehouseLayout, parse_tile
 
 PositionForTile = Callable[[Tile], np.ndarray]
 
@@ -48,7 +48,7 @@ def plan_transfers(
             "target": layout.first_tile(str(request["target_zone"])),
             "waypoints": tuple(
                 layout.first_tile(str(zone)) for zone in request.get("waypoints", [])
-            ),
+            ) + tuple(parse_tile(tile) for tile in request.get("waypoint_tiles", [])),
         }
         for request in requests
     ]

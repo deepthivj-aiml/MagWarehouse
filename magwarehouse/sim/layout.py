@@ -41,7 +41,11 @@ class WarehouseLayout:
         zones: dict[str, tuple[Tile, ...]] = {}
         claimed: dict[Tile, str] = {}
         raw_zones = spec["zones"]
-        for name in REQUIRED_ZONES:
+        zone_names = (
+            *REQUIRED_ZONES,
+            *(name for name in raw_zones if name not in REQUIRED_ZONES),
+        )
+        for name in zone_names:
             if name not in raw_zones or not raw_zones[name]:
                 raise ValueError(f"zone must contain at least one tile: {name}")
             cells = tuple(parse_tile(cell) for cell in raw_zones[name])

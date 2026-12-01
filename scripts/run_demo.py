@@ -16,7 +16,7 @@ from magwarehouse.sim.carrier import Carrier, CarrierState
 from magwarehouse.sim.inventory import InventoryLedger
 from magwarehouse.sim.layout import WarehouseLayout
 from magwarehouse.sim.motion import TraceSample, run_fleet
-from magwarehouse.sim.orders import FulfillmentOrder, OrderStatus
+from magwarehouse.sim.orders import FulfillmentOrder, OrderLine, OrderStatus
 from magwarehouse.sim.traffic import (
     TransferPlan,
     carrier_priority_ranks,
@@ -28,24 +28,63 @@ from scripts.render_fleet_map import render_fleet_map
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
+def order_line_reference(order: FulfillmentOrder, line: OrderLine) -> str:
+    return f"{order.order_id}:{line.sku}:{line.source_zone}:{line.carrier_id}"
+
+
 def annotate_replay_frame(
     frame: np.ndarray,
     simulation_time_s: float,
-    order: FulfillmentOrder,
+    orders: list[FulfillmentOrder],
     tasks: list[dict[str, Any]],
+    packing_dwell_s: float,
 ) -> np.ndarray:
-    status = order.status
-    phase_index = (
-        0 if status in {OrderStatus.CREATED, OrderStatus.RESERVED, OrderStatus.PICKING}
-        else 1 if status is OrderStatus.PACKED
-        else 2 if status is OrderStatus.SHIPPED
-        else 3
+    if not orders:
+        raise ValueError("the replay requires at least one fulfillment order")
+    statuses = {order.order_id: order.status for order in orders}
+    packed_time_s = max(
+        (
+            float(event["time_s"])
+            for order in orders
+            for event in order.events
+            if event["status"] == "packed"
+        ),
+        default=None,
     )
-    location = (
-        order.source_zone if phase_index == 0
-        else order.packing_zone if phase_index == 1
-        else order.shipping_zone
-    )
+    all_statuses = {order.status for order in orders}
+    if all_statuses == {OrderStatus.COMPLETE}:
+        phase_index = 5
+        status_text = "ALL ORDERS COMPLETE"
+        location = "SHIPPED"
+    elif all_statuses == {OrderStatus.PICKING}:
+        phase_index = 0
+        status_text = "TEAM PICKING LINES FOR ALL ORDERS"
+        location = "MULTIPLE PICK ZONES"
+    elif all_statuses == {OrderStatus.PICKED}:
+        phase_index = 1
+        status_text = "ALL ORDER LINES PICKED - TO PACK"
+        location = "EN ROUTE TO PACKING"
+    elif all_statuses == {OrderStatus.PACKED}:
+        at_packing_station = (
+            packed_time_s is not None
+            and simulation_time_s < packed_time_s + packing_dwell_s
+        )
+        phase_index = 2 if at_packing_station else 3
+        status_text = (
+            "ALL ORDERS PACKED AT PACKING"
+            if at_packing_station else "PACKED - CARRIERS EN ROUTE TO SHIPPING"
+        )
+        location = orders[0].packing_zone if at_packing_station else "FLEET ROUTES"
+    elif any(status is OrderStatus.SHIPPED for status in statuses.values()):
+        shipped_count = sum(status is OrderStatus.SHIPPED for status in statuses.values())
+        phase_index = 4
+        status_text = f"{shipped_count}/{len(orders)} ORDERS SHIPPED"
+        location = orders[0].shipping_zone
+    else:
+        phase_index = 1
+        status_text = "TEAM CONSOLIDATING PICKED LINES"
+        location = "FLEET ROUTES"
+
     source = Image.fromarray(frame).convert("RGB")
     banner_height = 142
     canvas = Image.new("RGB", (source.width, source.height + banner_height), "#172033")
@@ -55,43 +94,38 @@ def annotate_replay_frame(
     body_font = ImageFont.load_default(size=15)
     small_font = ImageFont.load_default(size=13)
 
-    draw.text(
-        (18, 12),
-        f"ORDER {order.order_id}  |  CARRIER {order.carrier_id}  |  {order.quantity} x {order.sku}",
-        fill="white",
-        font=title_font,
-    )
+    teams = " + ".join(str(task["id"]) for task in tasks)
+    draw.text((18, 12), f"{len(orders)} ORDERS  |  COLLABORATIVE TEAM {teams}", fill="white", font=title_font)
     draw.text(
         (18, 42),
-        f"STATUS: {status.value.upper()}  |  LOCATION: {location.upper()}  |  SIM: {simulation_time_s:.2f} s",
+        f"CURRENT STAGE: {status_text}  |  LOCATION: {location.upper()}  |  SIM: {simulation_time_s:.2f} s",
         fill="#cbd5e1",
         font=body_font,
     )
 
-    stages = ("1  PICK", "2  PACK", "3  SHIP", "4  COMPLETE")
+    stages = ("1 PICK", "2 TO PACK", "3 PACK", "4 TO SHIP", "5 SHIP", "6 COMPLETE")
     stage_width = min(260, (source.width - 48) // len(stages) - 10)
     for index, stage in enumerate(stages):
         x0 = 18 + index * (stage_width + 12)
         fill = (
             "#16856b"
-            if status is OrderStatus.COMPLETE or index < phase_index
+            if all_statuses == {OrderStatus.COMPLETE} or index < phase_index
             else "#2878b5" if index == phase_index else "#475569"
         )
         draw.rounded_rectangle((x0, 72, x0 + stage_width, 104), radius=7, fill=fill)
         draw.text((x0 + 12, 81), stage, fill="white", font=body_font)
 
-    other_tasks = []
+    pick_tasks = []
     for task in tasks:
-        if str(task["id"]) == order.carrier_id:
-            continue
-        transfer = task.get("inventory_transfer")
-        if transfer:
-            other_tasks.append(
-                f"{task['id']} replenishes {transfer['sku']} to {transfer['target_zone']}"
-            )
-        else:
-            other_tasks.append(f"{task['id']} repositions to {task['target_zone']}")
-    task_text = "OTHER TASKS (NOT ORDER DELIVERY): " + "; ".join(other_tasks)
+        carrier_id = str(task["id"])
+        skus = sorted({
+            line.sku
+            for order in orders
+            for line in order.items
+            if line.carrier_id == carrier_id
+        })
+        pick_tasks.append(f"{carrier_id} picks {','.join(skus)}")
+    task_text = "TEAM PICK BATCHES: " + "; ".join(pick_tasks)
     draw.text((18, 119), task_text, fill="#fbbf24", font=small_font)
     return np.asarray(canvas)
 
@@ -139,15 +173,24 @@ def summarize_plan(
     )
     task = next(item for item in config["carriers"] if str(item["id"]) == plan.carrier_id)
     if assigned_order is not None:
+        pick_skus = sorted({
+            line.sku
+            for order in orders
+            for line in order.items
+            if line.carrier_id == plan.carrier_id
+        })
         mission_type = "order"
         mission = (
-            f"ORDER {assigned_order.order_id}: {assigned_order.source_zone.upper()} > "
-            f"{assigned_order.packing_zone.upper()} > {assigned_order.shipping_zone.upper()}"
+            f"PICK {','.join(pick_skus)} FOR {len(orders)} ORDERS; "
+            f"SHIP {assigned_order.order_id}"
         )
         order_stops = [
-            {"label": "PICK", "tile": layout.first_tile(assigned_order.source_zone)},
-            {"label": "PACK", "tile": layout.first_tile(assigned_order.packing_zone)},
-            {"label": "SHIP", "tile": layout.first_tile(assigned_order.shipping_zone)},
+            {"label": f"PICK {','.join(pick_skus)}", "tile": layout.first_tile(str(task["pick_zone"]))},
+            {"label": "TEAM PACK", "tile": tuple(task["waypoint_tiles"][0])},
+            {
+                "label": f"SHIP {assigned_order.order_id}",
+                "tile": tuple(task["waypoint_tiles"][1]),
+            },
         ]
     elif task.get("inventory_transfer"):
         transfer = task["inventory_transfer"]
@@ -214,6 +257,12 @@ def main() -> None:
     tasks = config["carriers"]
     start_tiles = [layout.first_tile(str(task["start_zone"])) for task in tasks]
     target_tiles = [layout.first_tile(str(task["target_zone"])) for task in tasks]
+    carrier_ids = [str(task["id"]) for task in tasks]
+    tasks_by_carrier = {str(task["id"]): task for task in tasks}
+    pick_zone_by_carrier = {
+        carrier_id: str(task["pick_zone"])
+        for carrier_id, task in tasks_by_carrier.items()
+    }
     ledger = InventoryLedger(config["inventory"])
     initial_inventory = ledger.snapshot("initial")
     for task in tasks:
@@ -225,7 +274,20 @@ def main() -> None:
             )
     orders = [FulfillmentOrder.from_config(spec) for spec in config["orders"]]
     for order in orders:
-        ledger.reserve(order.order_id, order.sku, order.source_zone, order.quantity, 0.0)
+        for line in order.items:
+            if line.carrier_id not in pick_zone_by_carrier:
+                raise ValueError(f"{order.order_id} has an unknown line picker: {line.carrier_id}")
+            if line.source_zone != pick_zone_by_carrier[line.carrier_id]:
+                raise ValueError(
+                    f"{line.carrier_id} is assigned a line outside its pick zone: {line.source_zone}"
+                )
+            ledger.reserve(
+                order_line_reference(order, line),
+                line.sku,
+                line.source_zone,
+                line.quantity,
+                0.0,
+            )
         order.transition(OrderStatus.RESERVED, 0.0)
     reserved_inventory = ledger.snapshot("reserved")
     forecasts = train_forecasters(
@@ -250,14 +312,12 @@ def main() -> None:
         )
         orders_by_carrier = {order.carrier_id: order for order in orders}
         if len(orders_by_carrier) != len(orders):
-            raise ValueError("the dispatcher assigned multiple orders to one carrier")
+            raise ValueError("the dispatcher must assign a unique lead carrier to every order")
         routes = {plan.carrier_id: plan.route for plan in plans}
         carriers = {
             str(task["id"]): Carrier(str(task["id"]), layout.first_tile(str(task["start_zone"])))
             for task in tasks
         }
-        carrier_ids = [str(task["id"]) for task in tasks]
-        tasks_by_carrier = {str(task["id"]): task for task in tasks}
         yield_agents, rl_training_rows = train_yield_agents(
             carrier_ids,
             seed=int(config["seed"]),
@@ -265,15 +325,15 @@ def main() -> None:
         )
         priority_ranks = carrier_priority_ranks(plans)
         frames: list[np.ndarray] = []
-        tracked_order = next(iter(orders_by_carrier.values()))
 
         def capture_annotated_frame(frame: np.ndarray) -> None:
             frames.append(
                 annotate_replay_frame(
                     frame,
                     float(world.env.data.time),
-                    tracked_order,
+                    orders,
                     tasks,
+                    float(config["simulation"]["packing_dwell_s"]),
                 )
             )
 
@@ -281,33 +341,74 @@ def main() -> None:
             carrier = carriers[carrier_id]
             carrier.transition(CarrierState.ASSIGNED)
             carrier.transition(CarrierState.MOVING)
-            order = orders_by_carrier.get(carrier_id)
-            if order:
-                order.transition(OrderStatus.PICKING, 0.0)
-                carrier.transition(CarrierState.PICKING)
+            carrier.transition(CarrierState.PICKING)
+        for order in orders:
+            order.transition(OrderStatus.PICKING, 0.0)
 
+        pickers_departed: set[str] = set()
+        packing_arrivals: set[str] = set()
+        packing_tile = layout.first_tile(str(orders[0].packing_zone))
+        packing_slots = {
+            str(task["id"]): tuple(task["waypoint_tiles"][0])
+            for task in tasks
+        }
+        departure_groups: dict[int, list[str]] = {}
+        for task in tasks:
+            departure_groups.setdefault(int(task["departure_group"]), []).append(
+                str(task["id"])
+            )
+        shipping_slots = {
+            str(task["id"]): tuple(task["waypoint_tiles"][1])
+            for task in tasks
+        }
+        carrier_team = set(carrier_ids)
         def on_tile_reached(carrier_id: str, tile: tuple[int, int], time_s: float) -> None:
             carriers[carrier_id].move_to(tile)
             zone = layout.zone_at(tile)
-            task = tasks_by_carrier[carrier_id]
-            transfer = task.get("inventory_transfer")
-            if transfer and zone == str(task["target_zone"]):
-                ledger.transfer_reserved(
-                    str(transfer["reference"]), str(transfer["sku"]), str(transfer["source_zone"]),
-                    str(transfer["target_zone"]), transfer["quantity"], time_s,
-                )
-            order = orders_by_carrier.get(carrier_id)
-            if order and zone == order.packing_zone and order.status is OrderStatus.PICKING:
-                ledger.transfer_reserved(
-                    order.order_id, order.sku, order.source_zone, order.packing_zone,
-                    order.quantity, time_s,
-                )
-                order.transition(OrderStatus.PACKED, time_s)
+            if carrier_id not in pickers_departed and tile != layout.first_tile(
+                pick_zone_by_carrier[carrier_id]
+            ):
+                pickers_departed.add(carrier_id)
                 carriers[carrier_id].transition(CarrierState.DELIVERING)
-            if order and zone == order.shipping_zone and order.status is OrderStatus.PACKED:
-                ledger.ship(order.order_id, order.sku, order.packing_zone, order.quantity, time_s)
+                if pickers_departed == carrier_team:
+                    for order in orders:
+                        order.transition(OrderStatus.PICKED, time_s)
+            if tile == packing_slots[carrier_id]:
+                if carrier_id in packing_arrivals:
+                    raise RuntimeError(f"{carrier_id} reached the team packing station twice")
+                for order in orders:
+                    for line in order.items:
+                        if line.carrier_id == carrier_id:
+                            ledger.transfer_reserved(
+                                order_line_reference(order, line),
+                                line.sku,
+                                line.source_zone,
+                                order.packing_zone,
+                                line.quantity,
+                                time_s,
+                            )
+                packing_arrivals.add(carrier_id)
+                if packing_arrivals == carrier_team:
+                    for order in orders:
+                        if order.status is not OrderStatus.PICKED:
+                            raise RuntimeError(f"{order.order_id} reached packing before all lines were picked")
+                        order.transition(OrderStatus.PACKED, time_s)
+            order = orders_by_carrier.get(carrier_id)
+            if (
+                order
+                and tile == shipping_slots[carrier_id]
+                and zone == order.shipping_zone
+                and order.status is OrderStatus.PACKED
+            ):
+                for line in order.items:
+                    ledger.ship(
+                        order_line_reference(order, line),
+                        line.sku,
+                        order.packing_zone,
+                        line.quantity,
+                        time_s,
+                    )
                 order.transition(OrderStatus.SHIPPED, time_s)
-                order.transition(OrderStatus.COMPLETE, time_s)
 
         fleet_run = run_fleet(
             world,
@@ -318,9 +419,33 @@ def main() -> None:
             frame_stride=int(config["simulation"]["animation_frame_stride_steps"]),
             yield_agents=yield_agents,
             priority_ranks=priority_ranks,
+            service_dwell_s={
+                (carrier_id, packing_slots[carrier_id]): float(
+                    config["simulation"]["packing_dwell_s"]
+                )
+                for carrier_id in carrier_ids
+            },
+            rendezvous_stops={packing_tile: packing_slots},
+            rendezvous_departure_order={
+                packing_tile: [
+                    departure_groups[index] for index in sorted(departure_groups)
+                ]
+            },
+            completion_hold_s=float(
+                config["simulation"]["order_completion_dwell_s"]
+            ),
         )
         for carrier in carriers.values():
             carrier.transition(CarrierState.IDLE)
+
+        completion_time_s = float(world.env.data.time)
+        for order in orders:
+            if order.status is OrderStatus.SHIPPED:
+                order.transition(OrderStatus.COMPLETE, completion_time_s)
+        final_frame = world.env.render()
+        if final_frame is None:
+            raise RuntimeError("MagBotSim did not return an RGB frame after order completion")
+        capture_annotated_frame(final_frame)
 
         if any(order.status is not OrderStatus.COMPLETE for order in orders):
             raise RuntimeError("the demo ended before every order reached complete")
@@ -381,9 +506,9 @@ def main() -> None:
             {
                 "forecast_type": "carrier_eta",
                 "model_source": candidate["model_source"],
-                "forecast_horizon": "to_pickup",
+                "forecast_horizon": "to_shipping",
                 "sku": candidate["sku"],
-                "zone": next(order.source_zone for order in orders if order.order_id == candidate["order_id"]),
+                "zone": candidate["zone"],
                 "order_id": candidate["order_id"],
                 "carrier_id": candidate["carrier_id"],
                 "on_hand_units": candidate["on_hand_units"],
@@ -404,8 +529,23 @@ def main() -> None:
         write_csv(results / "stage2_rl_decisions.csv", fleet_run.policy_events)
         order_rows = [
             {
-                "order_id": order.order_id, "carrier_id": order.carrier_id, "sku": order.sku,
-                "quantity": order.quantity, "source_zone": order.source_zone,
+                "order_id": order.order_id,
+                "carrier_id": order.carrier_id,
+                "contributors": ", ".join(sorted({
+                    line.carrier_id for line in order.items if line.carrier_id is not None
+                })),
+                "sku": order.sku_label,
+                "quantity": order.total_quantity,
+                "source_zone": ", ".join(dict.fromkeys(line.source_zone for line in order.items)),
+                "items_json": json.dumps([
+                    {
+                        "sku": line.sku,
+                        "quantity": line.quantity,
+                        "source_zone": line.source_zone,
+                        "carrier_id": line.carrier_id,
+                    }
+                    for line in order.items
+                ]),
                 "packing_zone": order.packing_zone, "shipping_zone": order.shipping_zone,
                 "status": order.status.value, "completed_time_s": round(order.events[-1]["time_s"], 3),
             }
@@ -437,7 +577,7 @@ def main() -> None:
         )
         print(
             f"Dispatcher: solver={dispatch_result.decisions[0]['solver']}, "
-            f"assigned {dispatch_result.decisions[0]['order_id']} to "
+            f"lead carrier for {dispatch_result.decisions[0]['order_id']}: "
             f"{dispatch_result.decisions[0]['carrier_id']}"
         )
         total_waits = sum(counts["wait"] for counts in fleet_run.decision_counts.values())
@@ -449,7 +589,11 @@ def main() -> None:
             f"learned wait steps={total_waits}, safety overrides={total_overrides}"
         )
         for order in orders:
-            print(f"Order {order.order_id}: {order.status.value}, {order.sku} shipped={order.quantity}")
+            print(
+                f"Order {order.order_id}: {order.status.value}, "
+                f"items={order.sku_label}, units={order.total_quantity}, "
+                f"lead={order.carrier_id}"
+            )
         for name in (
             "stage2_trace.csv", "stage2_summary.csv", "stage2_orders.csv",
             "stage2_order_events.csv", "stage2_inventory.csv", "stage2_inventory_transactions.csv",

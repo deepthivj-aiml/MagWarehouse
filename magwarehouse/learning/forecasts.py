@@ -5,7 +5,7 @@ from math import cos, pi, sin
 
 import numpy as np
 
-SKU_CODES = {"SKU-A": 0.0, "SKU-B": 1.0}
+SKU_CODES = {"SKU-A": 0.0, "SKU-B": 1.0, "SKU-C": 2.0}
 
 
 @dataclass(frozen=True)
@@ -73,11 +73,17 @@ def train_forecasters(seed: int, row_count: int = 256) -> ForecastBundle:
     for _ in range(row_count):
         hour = int(rng.integers(0, 24))
         weekday = int(rng.integers(0, 7))
-        sku_code = float(rng.integers(0, 2))
+        sku_code = float(rng.integers(0, len(SKU_CODES)))
         on_hand = int(rng.integers(0, 24))
         backlog = int(rng.integers(0, 8))
         demand_features.append(
-            _demand_features("SKU-A" if sku_code == 0 else "SKU-B", hour, weekday, on_hand, backlog)
+            _demand_features(
+                next(sku for sku, code in SKU_CODES.items() if code == sku_code),
+                hour,
+                weekday,
+                on_hand,
+                backlog,
+            )
         )
         demand = (
             3.4

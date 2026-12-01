@@ -40,21 +40,40 @@ def dispatch_orders(
     by_order: dict[str, list[int]] = {}
     candidates: list[dict[str, Any]] = []
     for order in orders:
-        available_stock = inventory.available(order.sku, order.source_zone)
-        demand = forecasts.predict_demand(
-            order.sku, hour, weekday, available_stock, backlog=len(orders)
+        item_availability = [
+            inventory.available(item.sku, item.source_zone) for item in order.items
+        ]
+        available_stock = sum(item_availability)
+        demand = sum(
+            forecasts.predict_demand(
+                item.sku, hour, weekday, available, backlog=len(orders)
+            )
+            for item, available in zip(order.items, item_availability)
         )
         for plan in plans:
             route_feasible = _route_supports_order(plan, order, layout)
-            distance_m = _manhattan_distance(plan.start_tile, layout.first_tile(order.source_zone), layout)
+            if len(order.items) > 1:
+                packing_tile = layout.first_tile(order.packing_zone)
+                shipping_tile = layout.first_tile(order.shipping_zone)
+                distance_m = (
+                    _manhattan_distance(plan.start_tile, packing_tile, layout)
+                    + _manhattan_distance(packing_tile, shipping_tile, layout)
+                )
+            else:
+                distance_m = _manhattan_distance(
+                    plan.start_tile, layout.first_tile(order.source_zone), layout
+                )
             eta = forecasts.predict_eta(distance_m, congestion_count=max(0, len(plans) - 1))
             score = demand / (1.0 + eta)
             candidate = {
                 "order_id": order.order_id,
-                "sku": order.sku,
-                "zone": order.source_zone,
+                "sku": order.sku_label,
+                "zone": ", ".join(dict.fromkeys(item.source_zone for item in order.items)),
                 "carrier_id": plan.carrier_id,
-                "on_hand_units": inventory.on_hand.get((order.sku, order.source_zone), 0),
+                "on_hand_units": sum(
+                    inventory.on_hand.get((item.sku, item.source_zone), 0)
+                    for item in order.items
+                ),
                 "available_units": available_stock,
                 "forecast_horizon": "next_shift",
                 "predicted_demand_units": demand,
@@ -91,8 +110,8 @@ def dispatch_orders(
         decisions.append(
             {
                 "order_id": order.order_id,
-                "sku": order.sku,
-                "quantity": order.quantity,
+                "sku": order.sku_label,
+                "quantity": order.total_quantity,
                 "carrier_id": order.carrier_id,
                 "predicted_demand_units": choice["demand"],
                 "predicted_eta_s": choice["eta"],
@@ -201,7 +220,11 @@ def _solve_gurobi(
 def _route_supports_order(
     plan: TransferPlan, order: FulfillmentOrder, layout: WarehouseLayout
 ) -> bool:
-    required_zones = (order.source_zone, order.packing_zone, order.shipping_zone)
+    required_zones = (
+        (order.items[0].source_zone, order.packing_zone, order.shipping_zone)
+        if len(order.items) == 1
+        else (order.packing_zone, order.shipping_zone)
+    )
     last_index = -1
     for required_zone in required_zones:
         next_index = next(
